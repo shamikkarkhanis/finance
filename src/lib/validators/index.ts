@@ -10,6 +10,11 @@ export const frequencySchema = z.enum(
   FREQUENCIES as [string, ...string[]]
 );
 
+const optionalMonth = z.preprocess(
+  (v) => (v === "" || v === null || v === undefined ? undefined : Number(v)),
+  z.number().int().min(0).max(60).optional()
+);
+
 export const incomeSchema = z.object({
   kind: z.literal("income"),
   label: z.string().min(1, "Label is required").max(64),
@@ -24,6 +29,7 @@ export const accountSchema = z.object({
   type: z.enum(ACCOUNT_TYPES as [string, ...string[]]),
   balance: z.coerce.number(),
   interestRate: z.coerce.number().min(0).max(100),
+  goal: z.coerce.number().min(0).default(0),
 });
 
 export const expenseSchema = z.object({
@@ -57,6 +63,8 @@ export const flowEdgeDataSchema = z
     mode: z.enum(["percent", "dollar"]),
     value: z.coerce.number().min(0),
     frequency: frequencySchema.optional(),
+    activeFrom: optionalMonth,
+    activeTo: optionalMonth,
   })
   .superRefine((d, ctx) => {
     if (d.mode === "percent" && d.value > 100) {
@@ -71,6 +79,17 @@ export const flowEdgeDataSchema = z
         code: z.ZodIssueCode.custom,
         message: "Frequency is required for dollar flows",
         path: ["frequency"],
+      });
+    }
+    if (
+      d.activeFrom !== undefined &&
+      d.activeTo !== undefined &&
+      d.activeTo < d.activeFrom
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: '"Active until" must be ≥ "Active from"',
+        path: ["activeTo"],
       });
     }
   });

@@ -12,7 +12,9 @@ interface BaseNodeProps {
   selected?: boolean;
   showSource?: boolean;
   showTarget?: boolean;
+  inactive?: boolean;
   children?: ReactNode;
+  className?: string;
 }
 
 const ACCENT_CLASSES: Record<BaseNodeProps["accent"], string> = {
@@ -41,14 +43,18 @@ export function BaseNode({
   selected,
   showSource = true,
   showTarget = true,
+  inactive = false,
   children,
+  className,
 }: BaseNodeProps) {
   return (
     <div
       className={cn(
-        "relative min-w-[200px] rounded-md border border-border border-l-4 bg-node shadow-md transition-shadow",
+        "relative min-w-[200px] rounded-md border border-border border-l-4 bg-node shadow-md transition-all",
         ACCENT_CLASSES[accent],
-        selected && "ring-2 ring-primary ring-offset-2 ring-offset-canvas"
+        selected && "ring-2 ring-primary ring-offset-2 ring-offset-canvas",
+        inactive && "opacity-40 grayscale",
+        className
       )}
     >
       {showTarget && (

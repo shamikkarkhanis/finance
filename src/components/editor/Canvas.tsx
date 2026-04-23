@@ -12,7 +12,9 @@ import ReactFlow, {
 import "reactflow/dist/style.css";
 import { useEditorStore } from "@/lib/store/editor";
 import { nodeTypes } from "@/components/nodes";
-import type { FlowEdgeData } from "@/lib/types";
+import { useProjection } from "@/lib/calculations/useProjection";
+import { formatCurrency, toMonthly } from "@/lib/calculations";
+import { isActiveAt, type FlowEdgeData } from "@/lib/types";
 
 function freqSuffix(freq: string | undefined): string {
   switch (freq) {
@@ -47,11 +49,13 @@ export function Canvas() {
   const nodes = useEditorStore((s) => s.nodes);
   const edges = useEditorStore((s) => s.edges);
   const selectedEdgeId = useEditorStore((s) => s.selectedEdgeId);
+  const projectedMonth = useEditorStore((s) => s.projectedMonth);
   const onNodesChange = useEditorStore((s) => s.onNodesChange);
   const onEdgesChange = useEditorStore((s) => s.onEdgesChange);
   const onConnect = useEditorStore((s) => s.onConnect);
   const selectNode = useEditorStore((s) => s.selectNode);
   const selectEdge = useEditorStore((s) => s.selectEdge);
+  const series = useProjection();
   const [flash, setFlash] = useState<string | null>(null);
 
   const handleConnect = useCallback(
@@ -74,9 +78,26 @@ export function Canvas() {
     () =>
       edges.map((e) => {
         const selected = e.id === selectedEdgeId;
+        const active = isActiveAt(
+          e.data?.activeFrom,
+          e.data?.activeTo,
+          projectedMonth
+        );
+        const target = nodes.find((n) => n.id === e.target);
+        const explicitExpenseMonthly =
+          target?.data.kind === "expense" && target.data.amount > 0
+            ? toMonthly(target.data.amount, target.data.frequency).toNumber()
+            : null;
+        const sourceMonthly = series.nodeThroughput[e.source] ?? 0;
+        const derivedLabel =
+          explicitExpenseMonthly === null
+            ? formatEdgeLabel(e.data)
+            : sourceMonthly > 0
+              ? `${((explicitExpenseMonthly / sourceMonthly) * 100).toFixed(1)}%`
+              : `${formatCurrency(explicitExpenseMonthly)}/mo`;
         return {
           ...e,
-          label: formatEdgeLabel(e.data),
+          label: derivedLabel,
           labelBgPadding: [6, 3],
           labelBgBorderRadius: 4,
           labelStyle: {
@@ -94,11 +115,12 @@ export function Canvas() {
               ? "hsl(346 79% 61%)"
               : "hsl(var(--muted-foreground))",
             strokeWidth: selected ? 2.5 : 2,
+            opacity: active ? 1 : 0.35,
           },
           animated: true,
         };
       }),
-    [edges, selectedEdgeId]
+    [edges, nodes, projectedMonth, selectedEdgeId, series.nodeThroughput]
   );
 
   return (

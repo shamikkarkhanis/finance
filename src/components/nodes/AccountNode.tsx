@@ -24,6 +24,8 @@ function AccountNodeComponent({ id, data, selected }: NodeProps<AccountData>) {
   const delta = displayBalance - data.balance;
   const deltaTone =
     delta > 0.005 ? "text-income" : delta < -0.005 ? "text-expense" : "";
+  const hasGoal = data.goal > 0;
+  const hitGoal = hasGoal && displayBalance >= data.goal;
 
   return (
     <BaseNode
@@ -32,6 +34,7 @@ function AccountNodeComponent({ id, data, selected }: NodeProps<AccountData>) {
       accent="account"
       icon={<Icon className="h-4 w-4" />}
       selected={selected}
+      className={hitGoal ? "border-income shadow-[0_0_0_1px_hsl(var(--income))]" : undefined}
     >
       <div className="flex items-center justify-between">
         <span className="font-medium text-account">
@@ -43,6 +46,14 @@ function AccountNodeComponent({ id, data, selected }: NodeProps<AccountData>) {
           </span>
         )}
       </div>
+      {hasGoal && (
+        <div className="mt-1 flex items-center justify-between text-[10px] text-muted-foreground">
+          <span>Goal</span>
+          <span className={cn("tabular-nums", hitGoal && "text-income")}>
+            {formatCurrency(data.goal)}
+          </span>
+        </div>
+      )}
       {isProjected && (
         <div className="mt-1 flex items-center justify-between text-[10px] text-muted-foreground">
           <span>+{projectedMonth}mo</span>

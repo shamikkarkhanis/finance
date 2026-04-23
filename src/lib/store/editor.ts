@@ -33,7 +33,7 @@ const SAVE_DEBOUNCE_MS = 2000;
 
 export type FinanceNode = Node<FinanceNodeData> & { type: FinanceNodeKind };
 
-export const MAX_PROJECTED_MONTHS = 360;
+export const MAX_PROJECTED_MONTHS = 60;
 
 export type FlowEdge = Edge<FlowEdgeData>;
 
@@ -79,6 +79,102 @@ function defaultEdgeDataFor(
   return { ...DEFAULT_ACCOUNT_TO_ACCOUNT_EDGE };
 }
 
+type LegacyRangeCarrier = {
+  activeFrom?: number;
+  activeTo?: number;
+};
+
+function mergeActiveRange(
+  ...ranges: Array<LegacyRangeCarrier | undefined>
+): Pick<FlowEdgeData, "activeFrom" | "activeTo"> {
+  let activeFrom: number | undefined;
+  let activeTo: number | undefined;
+
+  for (const range of ranges) {
+    if (!range) continue;
+    if (range.activeFrom !== undefined) {
+      activeFrom =
+        activeFrom === undefined
+          ? range.activeFrom
+          : Math.max(activeFrom, range.activeFrom);
+    }
+    if (range.activeTo !== undefined) {
+      activeTo =
+        activeTo === undefined
+          ? range.activeTo
+          : Math.min(activeTo, range.activeTo);
+    }
+  }
+
+  return {
+    ...(activeFrom !== undefined ? { activeFrom } : {}),
+    ...(activeTo !== undefined ? { activeTo } : {}),
+  };
+}
+
+function stripLegacyNodeRange(data: FinanceNodeData): FinanceNodeData {
+  if (data.kind === "account") return data;
+  const { activeFrom: _activeFrom, activeTo: _activeTo, ...rest } =
+    data as FinanceNodeData & LegacyRangeCarrier;
+  return rest as FinanceNodeData;
+}
+
+function normalizeImportedState(raw: unknown): SavedState | null {
+  if (!raw || typeof raw !== "object") return null;
+
+  const payload = raw as {
+    version?: unknown;
+    nodes?: Array<{
+      id?: unknown;
+      type?: unknown;
+      position?: unknown;
+      data?: FinanceNodeData & LegacyRangeCarrier;
+    }>;
+    edges?: Array<{
+      id?: unknown;
+      source?: unknown;
+      target?: unknown;
+      sourceHandle?: unknown;
+      targetHandle?: unknown;
+      data?: FlowEdgeData;
+    }>;
+  };
+
+  const nodes = Array.isArray(payload.nodes) ? payload.nodes : [];
+  const edges = Array.isArray(payload.edges) ? payload.edges : [];
+  const nodeById = new Map(
+    nodes
+      .filter((node): node is NonNullable<typeof node> & { id: string; data: FinanceNodeData & LegacyRangeCarrier } =>
+        typeof node?.id === "string" && !!node.data
+      )
+      .map((node) => [node.id, node.data])
+  );
+
+  return {
+    version: payload.version === 1 ? 1 : 1,
+    nodes: nodes.map((node) => ({
+      ...node,
+      data: stripLegacyNodeRange(node.data as FinanceNodeData),
+    })) as SavedState["nodes"],
+    edges: edges.map((edge) => {
+      const src = nodeById.get(edge.source as string);
+      const tgt = nodeById.get(edge.target as string);
+      const legacyRange = mergeActiveRange(
+        src?.kind === "income" || src?.kind === "expense" ? src : undefined,
+        tgt?.kind === "expense" ? tgt : undefined
+      );
+
+      return {
+        ...edge,
+        data: {
+          ...(edge.data ?? {}),
+          ...legacyRange,
+        },
+      };
+    }) as SavedState["edges"],
+  };
+}
+
 function defaultDataFor(kind: FinanceNodeKind): FinanceNodeData {
   if (kind === "income") {
     const d: IncomeData = {
@@ -97,6 +193,7 @@ function defaultDataFor(kind: FinanceNodeKind): FinanceNodeData {
       type: "checking",
       balance: 0,
       interestRate: 0,
+      goal: 0,
     };
     return d;
   }
@@ -207,7 +304,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     try {
       const raw = window.localStorage.getItem(STORAGE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw);
+        const parsed = normalizeImportedState(JSON.parse(raw));
         const result = savedStateSchema.safeParse(parsed);
         if (result.success) {
           const { nodes, edges } = result.data;
@@ -385,7 +482,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   importJson: (json) => {
     try {
-      const parsed = JSON.parse(json);
+      const parsed = normalizeImportedState(JSON.parse(json));
       const result = savedStateSchema.safeParse(parsed);
       if (!result.success) {
         return { ok: false, error: "Invalid file format" };

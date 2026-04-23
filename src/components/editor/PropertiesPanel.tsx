@@ -9,6 +9,8 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { Label } from "@/components/ui/Label";
+import { formatCurrency, toMonthly } from "@/lib/calculations";
+import { useProjection } from "@/lib/calculations/useProjection";
 import {
   ACCOUNT_TYPES,
   EXPENSE_TYPES,
@@ -140,6 +142,25 @@ function NodeForm({ initial, onSubmit, onDelete }: NodeFormProps) {
               {...register("interestRate")}
             />
           </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="goal">Goal (USD)</Label>
+            <Input
+              id="goal"
+              type="number"
+              min="0"
+              step="0.01"
+              {...register("goal")}
+            />
+            {"goal" in errors && errors.goal && (
+              <p className="text-xs text-expense">
+                {(errors as Record<string, { message?: string }>).goal?.message}
+              </p>
+            )}
+            <p className="text-[10px] leading-snug text-muted-foreground">
+              When the projected balance reaches this number, the account node is
+              outlined in green.
+            </p>
+          </div>
         </>
       ) : (
         <>
@@ -202,6 +223,7 @@ interface EdgeFormProps {
 
 function EdgeForm({ edge, onSubmit, onDelete }: EdgeFormProps) {
   const nodes = useEditorStore((s) => s.nodes);
+  const series = useProjection();
   const srcNode = nodes.find((n) => n.id === edge.source);
   const tgtNode = nodes.find((n) => n.id === edge.target);
   const initial: FlowEdgeData = edge.data ?? {
@@ -226,23 +248,46 @@ function EdgeForm({ edge, onSubmit, onDelete }: EdgeFormProps) {
   }, [edge.id]);
 
   const mode = watch("mode");
-  const showFrequency = mode === "dollar";
+  const explicitExpenseTarget =
+    tgtNode?.data.kind === "expense" && tgtNode.data.amount > 0 ? tgtNode.data : null;
+  const sourceMonthly = series.nodeThroughput[edge.source] ?? 0;
+  const explicitExpenseMonthly = explicitExpenseTarget
+    ? toMonthly(explicitExpenseTarget.amount, explicitExpenseTarget.frequency).toNumber()
+    : null;
+  const derivedPercent =
+    explicitExpenseMonthly !== null && sourceMonthly > 0
+      ? (explicitExpenseMonthly / sourceMonthly) * 100
+      : null;
+  const lockToExpenseAmount = explicitExpenseTarget !== null;
+  const showFrequency = !lockToExpenseAmount && mode === "dollar";
 
   const srcKind = srcNode?.type;
   const tgtKind = tgtNode?.type;
-  const hint = edgeHint(srcKind, tgtKind, mode);
+  const hint = edgeHint(srcKind, tgtKind, lockToExpenseAmount ? "percent" : mode);
 
   return (
     <form
-      onSubmit={handleSubmit((data) => {
+        onSubmit={handleSubmit((data) => {
+        const period =
+          data.activeFrom === undefined && data.activeTo === undefined
+            ? {}
+            : {
+                activeFrom: data.activeFrom,
+                activeTo: data.activeTo,
+              };
         // Strip frequency when mode is percent; it's meaningless.
-        const clean: FlowEdgeData =
-          data.mode === "percent"
-            ? { mode: "percent", value: Number(data.value) }
+        const clean: FlowEdgeData = lockToExpenseAmount
+          ? {
+              ...(edge.data ?? initial),
+              ...period,
+            }
+          : data.mode === "percent"
+            ? { mode: "percent", value: Number(data.value), ...period }
             : {
                 mode: "dollar",
                 value: Number(data.value),
                 frequency: data.frequency ?? "monthly",
+                ...period,
               };
         onSubmit(clean);
         reset(clean);
@@ -260,29 +305,49 @@ function EdgeForm({ edge, onSubmit, onDelete }: EdgeFormProps) {
         </div>
       </div>
 
-      <div className="space-y-1.5">
-        <Label htmlFor="mode">Flow type</Label>
-        <Select id="mode" {...register("mode")}>
-          <option value="percent">Percent of upstream flow</option>
-          <option value="dollar">Fixed dollar amount</option>
-        </Select>
-      </div>
+      {lockToExpenseAmount ? (
+        <div className="space-y-2 rounded-md border border-border bg-canvas p-3">
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            Resolved Flow
+          </p>
+          <p className="text-sm text-foreground">
+            {explicitExpenseMonthly === null
+              ? "This edge follows the expense amount."
+              : `${formatCurrency(explicitExpenseMonthly)}/mo from the expense node`}
+          </p>
+          <p className="text-[10px] leading-snug text-muted-foreground">
+            {derivedPercent === null
+              ? "A source-based percent will appear once the source has monthly flow."
+              : `Currently ${derivedPercent.toFixed(1)}% of the source node's monthly flow.`}
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="space-y-1.5">
+            <Label htmlFor="mode">Flow type</Label>
+            <Select id="mode" {...register("mode")}>
+              <option value="percent">Percent of upstream flow</option>
+              <option value="dollar">Fixed dollar amount</option>
+            </Select>
+          </div>
 
-      <div className="space-y-1.5">
-        <Label htmlFor="value">
-          {mode === "percent" ? "Percent (%)" : "Amount (USD)"}
-        </Label>
-        <Input
-          id="value"
-          type="number"
-          step="0.01"
-          min="0"
-          {...register("value")}
-        />
-        {errors.value && (
-          <p className="text-xs text-expense">{errors.value.message}</p>
-        )}
-      </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="value">
+              {mode === "percent" ? "Percent (%)" : "Amount (USD)"}
+            </Label>
+            <Input
+              id="value"
+              type="number"
+              step="0.01"
+              min="0"
+              {...register("value")}
+            />
+            {errors.value && (
+              <p className="text-xs text-expense">{errors.value.message}</p>
+            )}
+          </div>
+        </>
+      )}
 
       {showFrequency && (
         <div className="space-y-1.5">
@@ -299,6 +364,46 @@ function EdgeForm({ edge, onSubmit, onDelete }: EdgeFormProps) {
           )}
         </div>
       )}
+
+      <div className="space-y-3 rounded-md border border-border bg-canvas p-3">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            Active Period
+          </p>
+          <p className="mt-1 text-[10px] leading-snug text-muted-foreground">
+            Leave blank to keep this edge active for all projected months.
+          </p>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="activeFrom">Active from (mo)</Label>
+            <Input
+              id="activeFrom"
+              type="number"
+              min="0"
+              max="60"
+              step="1"
+              placeholder="0"
+              {...register("activeFrom")}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="activeTo">Active until (mo)</Label>
+            <Input
+              id="activeTo"
+              type="number"
+              min="0"
+              max="60"
+              step="1"
+              placeholder="∞"
+              {...register("activeTo")}
+            />
+          </div>
+        </div>
+        {errors.activeTo && (
+          <p className="text-xs text-expense">{errors.activeTo.message}</p>
+        )}
+      </div>
 
       {hint && (
         <p className="rounded-md border border-border bg-canvas p-2 text-xs leading-relaxed text-muted-foreground">
@@ -336,8 +441,8 @@ function edgeHint(
   if (!srcKind || !tgtKind) return null;
   if (tgtKind === "expense") {
     return mode === "percent"
-      ? "This account covers this percent of the expense's monthly cost."
-      : "This account contributes this fixed amount toward the expense.";
+      ? "Explicit expenses resolve from their own amount and are shown as a share of the source node's monthly flow."
+      : "This edge moves a fixed amount toward the expense.";
   }
   if (srcKind === "income" || srcKind === "account") {
     return mode === "percent"

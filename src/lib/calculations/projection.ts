@@ -1,6 +1,7 @@
 import Decimal from "decimal.js";
 import type { FinanceNode, FlowEdge } from "@/lib/store/editor";
 import type { AccountData, ExpenseData, FlowEdgeData, IncomeData } from "@/lib/types";
+import { isActiveAt } from "@/lib/types";
 import { toMonthly } from "./index";
 
 const ACCOUNT_PALETTE = [
@@ -43,6 +44,12 @@ function edgeMonthlyDraw(edge: FlowEdgeData, sourceMonthly: Decimal): Decimal {
     return sourceMonthly.mul(new Decimal(edge.value).div(100));
   }
   return toMonthly(edge.value, edge.frequency ?? "monthly");
+}
+
+function isExplicitExpenseNode(
+  node: FinanceNode | undefined
+): node is FinanceNode & { data: ExpenseData } {
+  return !!node && node.data.kind === "expense" && node.data.amount > 0;
 }
 
 /**
@@ -122,88 +129,97 @@ export function projectBalances(
     }
   }
 
-  // Base throughput per node (before any upstream routing effects).
-  const throughput = new Map<string, Decimal>();
-  for (const n of nodes) throughput.set(n.id, new Decimal(0));
-  for (const inc of incomes) {
-    throughput.set(inc.id, toMonthly(inc.data.amount, inc.data.frequency));
-  }
-  // Router expenses start at 0 and accumulate their inflows during the pass.
-  // Explicit expenses keep their toMonthly value.
-  for (const exp of expenses) {
-    if (exp.data.amount > 0) {
-      throughput.set(exp.id, toMonthly(exp.data.amount, exp.data.frequency));
-    } else {
-      throughput.set(exp.id, new Decimal(0));
+  // Pre-index nodes by id for fast lookup inside the per-month loop.
+  const nodeById = new Map<string, FinanceNode>();
+  for (const n of nodes) nodeById.set(n.id, n);
+
+  // Compute throughput, edge flows, and monthlyNet for a single month,
+  // gating contributions from inactive income/expense nodes.
+  function computeNets(month: number): {
+    throughput: Map<string, Decimal>;
+    edgeFlow: Map<string, Decimal>;
+    monthlyNet: Map<string, Decimal>;
+  } {
+    const throughput = new Map<string, Decimal>();
+    for (const n of nodes) throughput.set(n.id, new Decimal(0));
+
+    // Base throughput per node (before any upstream routing effects).
+    for (const inc of incomes) {
+      throughput.set(inc.id, toMonthly(inc.data.amount, inc.data.frequency));
     }
-  }
-
-  const edgeFlow = new Map<string, Decimal>();
-  const monthlyNet = new Map<string, Decimal>();
-  for (const a of accounts) monthlyNet.set(a.id, new Decimal(0));
-
-  for (const nodeId of topo) {
-    const kind = nodeKind.get(nodeId);
-    if (!kind) continue;
-    const outs = outgoing.get(nodeId) ?? [];
-
-    for (const e of outs) {
-      if (!e.data) continue;
-      const tgtKind = nodeKind.get(e.target);
-
-      // Determine the basis for percent edges.
-      //   • edges into an account: basis = source throughput.
-      //   • edges into a router expense (amount=0): basis = source throughput.
-      //   • edges into an explicit expense: basis = that expense's cost.
-      //   • edges out of an expense (into another expense): basis = source
-      //     expense's throughput.
-      let basisMonthly: Decimal;
-      if (tgtKind === "expense") {
-        const tgtNode = nodes.find((n) => n.id === e.target);
-        const isRouter =
-          tgtNode && tgtNode.data.kind === "expense" && tgtNode.data.amount === 0;
-        basisMonthly = isRouter
-          ? throughput.get(nodeId) ?? new Decimal(0)
-          : throughput.get(e.target) ?? new Decimal(0);
-      } else {
-        basisMonthly = throughput.get(nodeId) ?? new Decimal(0);
+    // Router expenses start at 0 and accumulate their inflows during the pass.
+    // Explicit expenses keep their toMonthly value (when active).
+    for (const exp of expenses) {
+      if (exp.data.amount > 0) {
+        throughput.set(exp.id, toMonthly(exp.data.amount, exp.data.frequency));
       }
+    }
 
-      const draw = edgeMonthlyDraw(e.data, basisMonthly);
-      edgeFlow.set(e.id, draw);
+    const edgeFlow = new Map<string, Decimal>();
+    const monthlyNet = new Map<string, Decimal>();
+    for (const a of accounts) monthlyNet.set(a.id, new Decimal(0));
 
-      // Account book-keeping.
-      if (tgtKind === "account") {
-        throughput.set(
-          e.target,
-          (throughput.get(e.target) ?? new Decimal(0)).plus(draw)
-        );
-        monthlyNet.set(
-          e.target,
-          (monthlyNet.get(e.target) ?? new Decimal(0)).plus(draw)
-        );
-      }
-      if (kind === "account") {
-        monthlyNet.set(
-          nodeId,
-          (monthlyNet.get(nodeId) ?? new Decimal(0)).minus(draw)
-        );
-      }
+    for (const nodeId of topo) {
+      const kind = nodeKind.get(nodeId);
+      if (!kind) continue;
+      const srcNode = nodeById.get(nodeId);
+      if (!srcNode) continue;
 
-      // Router expense accumulation — its inflows become its throughput,
-      // which its own outgoing edges will reference when they evaluate
-      // (topological order guarantees this happens before).
-      if (tgtKind === "expense") {
-        const tgtNode = nodes.find((n) => n.id === e.target);
-        if (tgtNode && tgtNode.data.kind === "expense" && tgtNode.data.amount === 0) {
+      const outs = outgoing.get(nodeId) ?? [];
+      for (const e of outs) {
+        if (!e.data) continue;
+        if (!isActiveAt(e.data.activeFrom, e.data.activeTo, month)) {
+          edgeFlow.set(e.id, new Decimal(0));
+          continue;
+        }
+        const tgtKind = nodeKind.get(e.target);
+        const tgtNode = nodeById.get(e.target);
+
+        const srcMonthly = throughput.get(nodeId) ?? new Decimal(0);
+
+        // Explicit expense targets consume their own monthly amount. The edge
+        // is interpreted as "this expense is this share of its source" rather
+        // than "this source covers this share of the expense."
+        const draw = isExplicitExpenseNode(tgtNode)
+          ? throughput.get(e.target) ?? new Decimal(0)
+          : edgeMonthlyDraw(e.data, srcMonthly);
+        edgeFlow.set(e.id, draw);
+
+        // Account book-keeping.
+        if (tgtKind === "account") {
+          throughput.set(
+            e.target,
+            (throughput.get(e.target) ?? new Decimal(0)).plus(draw)
+          );
+          monthlyNet.set(
+            e.target,
+            (monthlyNet.get(e.target) ?? new Decimal(0)).plus(draw)
+          );
+        }
+        if (kind === "account") {
+          monthlyNet.set(
+            nodeId,
+            (monthlyNet.get(nodeId) ?? new Decimal(0)).minus(draw)
+          );
+        }
+
+        // Router expense accumulation — its inflows become its throughput,
+        // which its own outgoing edges will reference when they evaluate
+        // (topological order guarantees this happens before).
+        if (
+          tgtNode &&
+          tgtNode.data.kind === "expense" &&
+          tgtNode.data.amount === 0
+        ) {
           throughput.set(
             e.target,
             (throughput.get(e.target) ?? new Decimal(0)).plus(draw)
           );
         }
       }
-
     }
+
+    return { throughput, edgeFlow, monthlyNet };
   }
 
   // Effective monthly interest rate per account.
@@ -213,6 +229,8 @@ export function projectBalances(
     const m = annual.plus(1).pow(new Decimal(1).div(12)).minus(1);
     monthlyRate.set(a.id, m);
   }
+  const onePlusRate = new Map<string, Decimal>();
+  for (const [id, r] of monthlyRate) onePlusRate.set(id, r.plus(1));
 
   // Month axis.
   const now = new Date();
@@ -222,24 +240,45 @@ export function projectBalances(
     months.push(new Date(base.getFullYear(), base.getMonth() + t, 1));
   }
 
+  // Running balances per account.
+  const running = new Map<string, Decimal>();
   const perAccount: Record<string, ProjectionAccountSeries> = {};
   accounts.forEach((a, idx) => {
-    const balances: number[] = new Array(horizonMonths + 1);
-    let balance = new Decimal(a.data.balance);
-    balances[0] = balance.toNumber();
-    const net = monthlyNet.get(a.id) ?? new Decimal(0);
-    const rate = monthlyRate.get(a.id) ?? new Decimal(0);
-    const onePlusRate = rate.plus(1);
-    for (let t = 1; t <= horizonMonths; t++) {
-      balance = balance.plus(net).mul(onePlusRate);
-      balances[t] = balance.toNumber();
-    }
+    running.set(a.id, new Decimal(a.data.balance));
     perAccount[a.id] = {
       label: a.data.label,
       color: ACCOUNT_PALETTE[idx % ACCOUNT_PALETTE.length],
-      balances,
+      balances: new Array(horizonMonths + 1),
     };
+    perAccount[a.id].balances[0] = a.data.balance;
   });
+
+  // Per-month loop: recompute net flows (gating inactive nodes), advance
+  // balances by net + interest. Capture the cursor-month flows for display.
+  let cursorThroughput: Map<string, Decimal> = new Map();
+  let cursorEdgeFlow: Map<string, Decimal> = new Map();
+  for (let t = 1; t <= horizonMonths; t++) {
+    const { monthlyNet, throughput, edgeFlow } = computeNets(t);
+    for (const a of accounts) {
+      const net = monthlyNet.get(a.id) ?? new Decimal(0);
+      const rate = onePlusRate.get(a.id) ?? new Decimal(1);
+      const next = (running.get(a.id) ?? new Decimal(0)).plus(net).mul(rate);
+      running.set(a.id, next);
+      perAccount[a.id].balances[t] = next.toNumber();
+    }
+    if (t === horizonMonths) {
+      cursorThroughput = throughput;
+      cursorEdgeFlow = edgeFlow;
+    }
+  }
+
+  // If horizonMonths is 0, compute a cursor snapshot at month 0 so that
+  // edge labels and throughput overlays reflect the "now" state.
+  if (horizonMonths === 0) {
+    const snap = computeNets(0);
+    cursorThroughput = snap.throughput;
+    cursorEdgeFlow = snap.edgeFlow;
+  }
 
   const total: number[] = new Array(horizonMonths + 1).fill(0);
   for (const id of Object.keys(perAccount)) {
@@ -248,10 +287,10 @@ export function projectBalances(
   }
 
   const edgeFlows: Record<string, number> = {};
-  for (const [id, d] of edgeFlow) edgeFlows[id] = d.toNumber();
+  for (const [id, d] of cursorEdgeFlow) edgeFlows[id] = d.toNumber();
 
   const nodeThroughput: Record<string, number> = {};
-  for (const [id, d] of throughput) nodeThroughput[id] = d.toNumber();
+  for (const [id, d] of cursorThroughput) nodeThroughput[id] = d.toNumber();
 
   return {
     months,

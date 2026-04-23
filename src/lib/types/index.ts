@@ -38,6 +38,7 @@ export interface AccountData {
   type: AccountType;
   balance: number;
   interestRate: number;
+  goal: number;
 }
 
 export interface ExpenseData {
@@ -49,6 +50,16 @@ export interface ExpenseData {
 }
 
 export type FinanceNodeData = IncomeData | AccountData | ExpenseData;
+
+export function isActiveAt(
+  activeFrom: number | undefined,
+  activeTo: number | undefined,
+  month: number
+): boolean {
+  if (activeFrom !== undefined && month < activeFrom) return false;
+  if (activeTo !== undefined && month > activeTo) return false;
+  return true;
+}
 
 /**
  * Per-edge flow configuration. The edge is a "pipe" that carries a portion
@@ -67,6 +78,8 @@ export interface FlowEdgeData {
   mode: "percent" | "dollar";
   value: number;
   frequency?: Frequency;
+  activeFrom?: number;
+  activeTo?: number;
 }
 
 export const DEFAULT_INCOME_TO_ACCOUNT_EDGE: FlowEdgeData = {

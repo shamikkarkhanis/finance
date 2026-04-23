@@ -1,11 +1,13 @@
 "use client";
 
 import { TrendingUp, Wallet, TrendingDown } from "lucide-react";
-import Decimal from "decimal.js";
 import { useEditorStore } from "@/lib/store/editor";
 import { cn } from "@/lib/utils/cn";
-import { formatCurrency, toMonthly } from "@/lib/calculations";
-import { useProjection } from "@/lib/calculations/useProjection";
+import { formatCurrency } from "@/lib/calculations";
+import {
+  useMonthlyNodeSummary,
+  useProjection,
+} from "@/lib/calculations/useProjection";
 import type { FinanceNodeKind } from "@/lib/types";
 
 interface PaletteCard {
@@ -42,25 +44,9 @@ const CARDS: PaletteCard[] = [
 
 export function NodePalette() {
   const addNode = useEditorStore((s) => s.addNode);
-  const nodes = useEditorStore((s) => s.nodes);
   const projectedMonth = useEditorStore((s) => s.projectedMonth);
   const projection = useProjection();
-
-  const summary = nodes.reduce(
-    (acc, n) => {
-      if (n.data.kind === "income") {
-        acc.income = acc.income.plus(
-          toMonthly(n.data.amount, n.data.frequency)
-        );
-      } else if (n.data.kind === "expense") {
-        acc.expense = acc.expense.plus(
-          toMonthly(n.data.amount, n.data.frequency)
-        );
-      }
-      return acc;
-    },
-    { income: new Decimal(0), expense: new Decimal(0) }
-  );
+  const summary = useMonthlyNodeSummary();
   const net = summary.income.minus(summary.expense);
   const totalBalance = projection.total[projectedMonth] ?? 0;
 
