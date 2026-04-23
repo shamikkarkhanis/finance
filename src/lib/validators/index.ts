@@ -52,12 +52,36 @@ export const savedNodeSchema = z.object({
   data: nodeDataSchema,
 });
 
+export const flowEdgeDataSchema = z
+  .object({
+    mode: z.enum(["percent", "dollar"]),
+    value: z.coerce.number().min(0),
+    frequency: frequencySchema.optional(),
+  })
+  .superRefine((d, ctx) => {
+    if (d.mode === "percent" && d.value > 100) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Percent must be ≤ 100",
+        path: ["value"],
+      });
+    }
+    if (d.mode === "dollar" && !d.frequency) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Frequency is required for dollar flows",
+        path: ["frequency"],
+      });
+    }
+  });
+
 export const savedEdgeSchema = z.object({
   id: z.string(),
   source: z.string(),
   target: z.string(),
   sourceHandle: z.string().nullable().optional(),
   targetHandle: z.string().nullable().optional(),
+  data: flowEdgeDataSchema.optional(),
 });
 
 export const savedStateSchema = z.object({

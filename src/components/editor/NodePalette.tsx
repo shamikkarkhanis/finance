@@ -5,6 +5,7 @@ import Decimal from "decimal.js";
 import { useEditorStore } from "@/lib/store/editor";
 import { cn } from "@/lib/utils/cn";
 import { formatCurrency, toMonthly } from "@/lib/calculations";
+import { useProjection } from "@/lib/calculations/useProjection";
 import type { FinanceNodeKind } from "@/lib/types";
 
 interface PaletteCard {
@@ -42,6 +43,8 @@ const CARDS: PaletteCard[] = [
 export function NodePalette() {
   const addNode = useEditorStore((s) => s.addNode);
   const nodes = useEditorStore((s) => s.nodes);
+  const projectedMonth = useEditorStore((s) => s.projectedMonth);
+  const projection = useProjection();
 
   const summary = nodes.reduce(
     (acc, n) => {
@@ -53,14 +56,13 @@ export function NodePalette() {
         acc.expense = acc.expense.plus(
           toMonthly(n.data.amount, n.data.frequency)
         );
-      } else {
-        acc.balance = acc.balance.plus(n.data.balance);
       }
       return acc;
     },
-    { income: new Decimal(0), expense: new Decimal(0), balance: new Decimal(0) }
+    { income: new Decimal(0), expense: new Decimal(0) }
   );
   const net = summary.income.minus(summary.expense);
+  const totalBalance = projection.total[projectedMonth] ?? 0;
 
   return (
     <aside className="flex w-64 shrink-0 flex-col border-r border-border bg-panel">
@@ -120,8 +122,12 @@ export function NodePalette() {
             </dd>
           </div>
           <div className="flex justify-between">
-            <dt className="text-muted-foreground">Total balance</dt>
-            <dd className="text-account">{formatCurrency(summary.balance)}</dd>
+            <dt className="text-muted-foreground">
+              {projectedMonth === 0
+                ? "Total balance"
+                : `Balance in ${projectedMonth}mo`}
+            </dt>
+            <dd className="text-account">{formatCurrency(totalBalance)}</dd>
           </div>
         </dl>
       </div>

@@ -50,6 +50,46 @@ export interface ExpenseData {
 
 export type FinanceNodeData = IncomeData | AccountData | ExpenseData;
 
+/**
+ * Per-edge flow configuration. The edge is a "pipe" that carries a portion
+ * of what flows through its source into its target.
+ *
+ * - mode "percent": value is a 0..100 percent of the source's periodic flow
+ *   (for flow-based sources: income, or the inflow a given account receives).
+ *   For expenses, percent means the portion of the expense's cost that comes
+ *   from this source.
+ * - mode "dollar": value is a fixed dollar amount per `frequency` period.
+ *
+ * When mode is "dollar", `frequency` is required. When mode is "percent",
+ * `frequency` is ignored (the flow inherits the source's or expense's cadence).
+ */
+export interface FlowEdgeData {
+  mode: "percent" | "dollar";
+  value: number;
+  frequency?: Frequency;
+}
+
+export const DEFAULT_INCOME_TO_ACCOUNT_EDGE: FlowEdgeData = {
+  mode: "percent",
+  value: 100,
+};
+
+export const DEFAULT_ACCOUNT_TO_EXPENSE_EDGE: FlowEdgeData = {
+  mode: "percent",
+  value: 100,
+};
+
+export const DEFAULT_ACCOUNT_TO_ACCOUNT_EDGE: FlowEdgeData = {
+  mode: "percent",
+  value: 10,
+  frequency: "monthly",
+};
+
+export const DEFAULT_INCOME_TO_EXPENSE_EDGE: FlowEdgeData = {
+  mode: "percent",
+  value: 100,
+};
+
 export const FREQUENCIES: Frequency[] = [
   "daily",
   "weekly",

@@ -5,15 +5,26 @@ import { Wallet, PiggyBank, LineChart } from "lucide-react";
 import type { NodeProps } from "reactflow";
 import { BaseNode } from "./BaseNode";
 import { formatCurrency } from "@/lib/calculations";
+import { useProjectedAccountBalance } from "@/lib/calculations/useProjection";
+import { useEditorStore } from "@/lib/store/editor";
+import { cn } from "@/lib/utils/cn";
 import type { AccountData } from "@/lib/types";
 
-function AccountNodeComponent({ data, selected }: NodeProps<AccountData>) {
+function AccountNodeComponent({ id, data, selected }: NodeProps<AccountData>) {
   const Icon =
     data.type === "savings"
       ? PiggyBank
       : data.type === "investment"
         ? LineChart
         : Wallet;
+
+  const projectedMonth = useEditorStore((s) => s.projectedMonth);
+  const displayBalance = useProjectedAccountBalance(id, data.balance);
+  const isProjected = projectedMonth > 0;
+  const delta = displayBalance - data.balance;
+  const deltaTone =
+    delta > 0.005 ? "text-income" : delta < -0.005 ? "text-expense" : "";
+
   return (
     <BaseNode
       title={data.label}
@@ -24,7 +35,7 @@ function AccountNodeComponent({ data, selected }: NodeProps<AccountData>) {
     >
       <div className="flex items-center justify-between">
         <span className="font-medium text-account">
-          {formatCurrency(data.balance)}
+          {formatCurrency(displayBalance)}
         </span>
         {data.interestRate > 0 && (
           <span className="text-muted-foreground">
@@ -32,6 +43,15 @@ function AccountNodeComponent({ data, selected }: NodeProps<AccountData>) {
           </span>
         )}
       </div>
+      {isProjected && (
+        <div className="mt-1 flex items-center justify-between text-[10px] text-muted-foreground">
+          <span>+{projectedMonth}mo</span>
+          <span className={cn("tabular-nums", deltaTone)}>
+            {delta >= 0 ? "+" : ""}
+            {formatCurrency(delta)}
+          </span>
+        </div>
+      )}
     </BaseNode>
   );
 }

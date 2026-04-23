@@ -16,7 +16,14 @@ import type {
   ExpenseData,
   FinanceNodeData,
   FinanceNodeKind,
+  FlowEdgeData,
   IncomeData,
+} from "@/lib/types";
+import {
+  DEFAULT_ACCOUNT_TO_ACCOUNT_EDGE,
+  DEFAULT_ACCOUNT_TO_EXPENSE_EDGE,
+  DEFAULT_INCOME_TO_ACCOUNT_EDGE,
+  DEFAULT_INCOME_TO_EXPENSE_EDGE,
 } from "@/lib/types";
 import { savedStateSchema, type SavedState } from "@/lib/validators";
 
@@ -25,12 +32,18 @@ const SAVE_DEBOUNCE_MS = 2000;
 
 export type FinanceNode = Node<FinanceNodeData> & { type: FinanceNodeKind };
 
+export const MAX_PROJECTED_MONTHS = 360;
+
+export type FlowEdge = Edge<FlowEdgeData>;
+
 interface EditorState {
   nodes: FinanceNode[];
-  edges: Edge[];
+  edges: FlowEdge[];
   selectedNodeId: string | null;
+  selectedEdgeId: string | null;
   hydrated: boolean;
   lastSavedAt: number | null;
+  projectedMonth: number;
 
   hydrate: () => void;
   onNodesChange: (changes: NodeChange[]) => void;
@@ -38,12 +51,29 @@ interface EditorState {
   onConnect: (connection: Connection) => { ok: boolean; error?: string };
   addNode: (kind: FinanceNodeKind, position?: { x: number; y: number }) => void;
   updateNodeData: (id: string, data: FinanceNodeData) => void;
+  updateEdgeData: (id: string, data: FlowEdgeData) => void;
   selectNode: (id: string | null) => void;
+  selectEdge: (id: string | null) => void;
   deleteNode: (id: string) => void;
+  deleteEdge: (id: string) => void;
   clear: () => void;
   save: () => void;
   exportJson: () => string;
   importJson: (json: string) => { ok: boolean; error?: string };
+  setProjectedMonth: (month: number) => void;
+}
+
+function defaultEdgeDataFor(
+  srcKind: FinanceNodeKind,
+  tgtKind: FinanceNodeKind
+): FlowEdgeData {
+  if (srcKind === "income" && tgtKind === "account")
+    return { ...DEFAULT_INCOME_TO_ACCOUNT_EDGE };
+  if (srcKind === "income" && tgtKind === "expense")
+    return { ...DEFAULT_INCOME_TO_EXPENSE_EDGE };
+  if (srcKind === "account" && tgtKind === "expense")
+    return { ...DEFAULT_ACCOUNT_TO_EXPENSE_EDGE };
+  return { ...DEFAULT_ACCOUNT_TO_ACCOUNT_EDGE };
 }
 
 function defaultDataFor(kind: FinanceNodeKind): FinanceNodeData {
@@ -162,8 +192,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   nodes: [],
   edges: [],
   selectedNodeId: null,
+  selectedEdgeId: null,
   hydrated: false,
   lastSavedAt: null,
+  projectedMonth: 0,
 
   hydrate: () => {
     if (typeof window === "undefined") return;
@@ -175,9 +207,23 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         const result = savedStateSchema.safeParse(parsed);
         if (result.success) {
           const { nodes, edges } = result.data;
+          const hydratedEdges: FlowEdge[] = edges.map((e) => {
+            if (e.data) return e as FlowEdge;
+            // Backfill missing edge data using the source/target kinds.
+            const srcNode = nodes.find((n) => n.id === e.source);
+            const tgtNode = nodes.find((n) => n.id === e.target);
+            if (!srcNode || !tgtNode) return e as FlowEdge;
+            return {
+              ...e,
+              data: defaultEdgeDataFor(
+                srcNode.type as FinanceNodeKind,
+                tgtNode.type as FinanceNodeKind
+              ),
+            } as FlowEdge;
+          });
           set({
             nodes: nodes as FinanceNode[],
-            edges: edges as Edge[],
+            edges: hydratedEdges,
             hydrated: true,
           });
           return;
@@ -195,7 +241,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   onEdgesChange: (changes) => {
-    set({ edges: applyEdgeChanges(changes, get().edges) });
+    set({ edges: applyEdgeChanges(changes, get().edges) as FlowEdge[] });
     scheduleSave(get);
   },
 
@@ -203,11 +249,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const { nodes, edges } = get();
     const check = validateConnection(nodes, edges, connection);
     if (!check.ok) return check;
+    const srcNode = nodes.find((n) => n.id === connection.source)!;
+    const tgtNode = nodes.find((n) => n.id === connection.target)!;
+    const data = defaultEdgeDataFor(srcNode.type, tgtNode.type);
     set({
       edges: addEdge(
-        { ...connection, animated: true },
+        { ...connection, animated: true, data },
         edges
-      ),
+      ) as FlowEdge[],
     });
     scheduleSave(get);
     return { ok: true };
@@ -238,7 +287,20 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     scheduleSave(get);
   },
 
-  selectNode: (id) => set({ selectedNodeId: id }),
+  updateEdgeData: (id, data) => {
+    set({
+      edges: get().edges.map((e) =>
+        e.id === id ? ({ ...e, data } as FlowEdge) : e
+      ),
+    });
+    scheduleSave(get);
+  },
+
+  selectNode: (id) =>
+    set({ selectedNodeId: id, selectedEdgeId: id ? null : get().selectedEdgeId }),
+
+  selectEdge: (id) =>
+    set({ selectedEdgeId: id, selectedNodeId: id ? null : get().selectedNodeId }),
 
   deleteNode: (id) => {
     set({
@@ -249,8 +311,16 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     scheduleSave(get);
   },
 
+  deleteEdge: (id) => {
+    set({
+      edges: get().edges.filter((e) => e.id !== id),
+      selectedEdgeId: get().selectedEdgeId === id ? null : get().selectedEdgeId,
+    });
+    scheduleSave(get);
+  },
+
   clear: () => {
-    set({ nodes: [], edges: [], selectedNodeId: null });
+    set({ nodes: [], edges: [], selectedNodeId: null, selectedEdgeId: null });
     scheduleSave(get);
   },
 
@@ -271,6 +341,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         target: e.target,
         sourceHandle: e.sourceHandle ?? null,
         targetHandle: e.targetHandle ?? null,
+        data: e.data,
       })),
     };
     try {
@@ -297,9 +368,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         target: e.target,
         sourceHandle: e.sourceHandle ?? null,
         targetHandle: e.targetHandle ?? null,
+        data: e.data,
       })),
     };
     return JSON.stringify(payload, null, 2);
+  },
+
+  setProjectedMonth: (month) => {
+    const clamped = Math.max(0, Math.min(MAX_PROJECTED_MONTHS, Math.round(month)));
+    set({ projectedMonth: clamped });
   },
 
   importJson: (json) => {
@@ -309,10 +386,24 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       if (!result.success) {
         return { ok: false, error: "Invalid file format" };
       }
+      const importedEdges: FlowEdge[] = result.data.edges.map((e) => {
+        if (e.data) return e as FlowEdge;
+        const srcNode = result.data.nodes.find((n) => n.id === e.source);
+        const tgtNode = result.data.nodes.find((n) => n.id === e.target);
+        if (!srcNode || !tgtNode) return e as FlowEdge;
+        return {
+          ...e,
+          data: defaultEdgeDataFor(
+            srcNode.type as FinanceNodeKind,
+            tgtNode.type as FinanceNodeKind
+          ),
+        } as FlowEdge;
+      });
       set({
         nodes: result.data.nodes as FinanceNode[],
-        edges: result.data.edges as Edge[],
+        edges: importedEdges,
         selectedNodeId: null,
+        selectedEdgeId: null,
       });
       scheduleSave(get);
       return { ok: true };
