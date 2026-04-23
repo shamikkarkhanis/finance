@@ -1,0 +1,63 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --canvas: 0 0% 10%;
+  --panel: 0 0% 12%;
+  --node: 0 0% 16%;
+  --border: 0 0% 22%;
+  --foreground: 0 0% 96%;
+  --muted: 0 0% 22%;
+  --muted-foreground: 0 0% 65%;
+  --primary: 346 79% 61%;
+  --primary-foreground: 0 0% 100%;
+  --income: 142 70% 50%;
+  --account: 213 90% 60%;
+  --expense: 0 75% 60%;
+  --radius: 0.5rem;
+}
+
+html,
+body {
+  height: 100%;
+  background: hsl(var(--canvas));
+  color: hsl(var(--foreground));
+  color-scheme: dark;
+}
+
+body {
+  font-family:
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    sans-serif;
+}
+
+/* react-flow overrides to match theme */
+.react-flow__node {
+  font-family: inherit;
+}
+
+.react-flow__edge-path {
+  stroke: hsl(var(--muted-foreground));
+}
+
+.react-flow__edge.selected .react-flow__edge-path,
+.react-flow__edge:focus .react-flow__edge-path {
+  stroke: hsl(var(--primary));
+}
+
+.react-flow__handle {
+  border-radius: 9999px;
+}
+
+.react-flow__controls {
+  box-shadow: none;
+}
+
+.react-flow__minimap {
+  background: hsl(var(--panel));
+}

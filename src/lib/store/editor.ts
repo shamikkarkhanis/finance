@@ -1,0 +1,323 @@
+"use client";
+
+import { create } from "zustand";
+import {
+  type Connection,
+  type Edge,
+  type EdgeChange,
+  type Node,
+  type NodeChange,
+  addEdge,
+  applyEdgeChanges,
+  applyNodeChanges,
+} from "reactflow";
+import type {
+  AccountData,
+  ExpenseData,
+  FinanceNodeData,
+  FinanceNodeKind,
+  IncomeData,
+} from "@/lib/types";
+import { savedStateSchema, type SavedState } from "@/lib/validators";
+
+const STORAGE_KEY = "finance-editor-state-v1";
+const SAVE_DEBOUNCE_MS = 2000;
+
+export type FinanceNode = Node<FinanceNodeData> & { type: FinanceNodeKind };
+
+interface EditorState {
+  nodes: FinanceNode[];
+  edges: Edge[];
+  selectedNodeId: string | null;
+  hydrated: boolean;
+  lastSavedAt: number | null;
+
+  hydrate: () => void;
+  onNodesChange: (changes: NodeChange[]) => void;
+  onEdgesChange: (changes: EdgeChange[]) => void;
+  onConnect: (connection: Connection) => { ok: boolean; error?: string };
+  addNode: (kind: FinanceNodeKind, position?: { x: number; y: number }) => void;
+  updateNodeData: (id: string, data: FinanceNodeData) => void;
+  selectNode: (id: string | null) => void;
+  deleteNode: (id: string) => void;
+  clear: () => void;
+  save: () => void;
+  exportJson: () => string;
+  importJson: (json: string) => { ok: boolean; error?: string };
+}
+
+function defaultDataFor(kind: FinanceNodeKind): FinanceNodeData {
+  if (kind === "income") {
+    const d: IncomeData = {
+      kind: "income",
+      label: "New income",
+      type: "salary",
+      amount: 0,
+      frequency: "monthly",
+    };
+    return d;
+  }
+  if (kind === "account") {
+    const d: AccountData = {
+      kind: "account",
+      label: "New account",
+      type: "checking",
+      balance: 0,
+      interestRate: 0,
+    };
+    return d;
+  }
+  const d: ExpenseData = {
+    kind: "expense",
+    label: "New expense",
+    type: "other",
+    amount: 0,
+    frequency: "monthly",
+  };
+  return d;
+}
+
+function makeId(kind: FinanceNodeKind): string {
+  return `${kind}_${Math.random().toString(36).slice(2, 9)}${Date.now().toString(36)}`;
+}
+
+// BFS to detect if adding source->target would create a cycle.
+function wouldCreateCycle(
+  edges: Edge[],
+  source: string,
+  target: string
+): boolean {
+  if (source === target) return true;
+  const adjacency = new Map<string, string[]>();
+  for (const e of edges) {
+    if (!adjacency.has(e.source)) adjacency.set(e.source, []);
+    adjacency.get(e.source)!.push(e.target);
+  }
+  const stack = [target];
+  const seen = new Set<string>();
+  while (stack.length) {
+    const cur = stack.pop()!;
+    if (cur === source) return true;
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    const nexts = adjacency.get(cur);
+    if (nexts) stack.push(...nexts);
+  }
+  return false;
+}
+
+function validateConnection(
+  nodes: FinanceNode[],
+  edges: Edge[],
+  connection: Connection
+): { ok: boolean; error?: string } {
+  const { source, target } = connection;
+  if (!source || !target) return { ok: false, error: "Invalid connection" };
+  if (source === target) return { ok: false, error: "Cannot connect node to itself" };
+
+  const srcNode = nodes.find((n) => n.id === source);
+  const tgtNode = nodes.find((n) => n.id === target);
+  if (!srcNode || !tgtNode) return { ok: false, error: "Node not found" };
+
+  const srcKind = srcNode.type;
+  const tgtKind = tgtNode.type;
+
+  const allowed: Array<[FinanceNodeKind, FinanceNodeKind]> = [
+    ["income", "account"],
+    ["income", "expense"],
+    ["account", "expense"],
+    ["account", "account"],
+  ];
+  const ok = allowed.some(([s, t]) => s === srcKind && t === tgtKind);
+  if (!ok) {
+    return {
+      ok: false,
+      error: `Cannot connect ${srcKind} → ${tgtKind}`,
+    };
+  }
+
+  const duplicate = edges.some(
+    (e) => e.source === source && e.target === target
+  );
+  if (duplicate) return { ok: false, error: "Connection already exists" };
+
+  if (wouldCreateCycle(edges, source, target)) {
+    return { ok: false, error: "Would create a cycle" };
+  }
+
+  return { ok: true };
+}
+
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleSave(get: () => EditorState) {
+  if (typeof window === "undefined") return;
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    get().save();
+  }, SAVE_DEBOUNCE_MS);
+}
+
+export const useEditorStore = create<EditorState>((set, get) => ({
+  nodes: [],
+  edges: [],
+  selectedNodeId: null,
+  hydrated: false,
+  lastSavedAt: null,
+
+  hydrate: () => {
+    if (typeof window === "undefined") return;
+    if (get().hydrated) return;
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const result = savedStateSchema.safeParse(parsed);
+        if (result.success) {
+          const { nodes, edges } = result.data;
+          set({
+            nodes: nodes as FinanceNode[],
+            edges: edges as Edge[],
+            hydrated: true,
+          });
+          return;
+        }
+      }
+    } catch {
+      // fall through — treat as fresh
+    }
+    set({ hydrated: true });
+  },
+
+  onNodesChange: (changes) => {
+    set({ nodes: applyNodeChanges(changes, get().nodes) as FinanceNode[] });
+    scheduleSave(get);
+  },
+
+  onEdgesChange: (changes) => {
+    set({ edges: applyEdgeChanges(changes, get().edges) });
+    scheduleSave(get);
+  },
+
+  onConnect: (connection) => {
+    const { nodes, edges } = get();
+    const check = validateConnection(nodes, edges, connection);
+    if (!check.ok) return check;
+    set({
+      edges: addEdge(
+        { ...connection, animated: true },
+        edges
+      ),
+    });
+    scheduleSave(get);
+    return { ok: true };
+  },
+
+  addNode: (kind, position) => {
+    const id = makeId(kind);
+    const pos = position ?? {
+      x: 120 + Math.random() * 400,
+      y: 120 + Math.random() * 300,
+    };
+    const node: FinanceNode = {
+      id,
+      type: kind,
+      position: pos,
+      data: defaultDataFor(kind),
+    };
+    set({ nodes: [...get().nodes, node], selectedNodeId: id });
+    scheduleSave(get);
+  },
+
+  updateNodeData: (id, data) => {
+    set({
+      nodes: get().nodes.map((n) =>
+        n.id === id ? ({ ...n, data } as FinanceNode) : n
+      ),
+    });
+    scheduleSave(get);
+  },
+
+  selectNode: (id) => set({ selectedNodeId: id }),
+
+  deleteNode: (id) => {
+    set({
+      nodes: get().nodes.filter((n) => n.id !== id),
+      edges: get().edges.filter((e) => e.source !== id && e.target !== id),
+      selectedNodeId: get().selectedNodeId === id ? null : get().selectedNodeId,
+    });
+    scheduleSave(get);
+  },
+
+  clear: () => {
+    set({ nodes: [], edges: [], selectedNodeId: null });
+    scheduleSave(get);
+  },
+
+  save: () => {
+    if (typeof window === "undefined") return;
+    const { nodes, edges } = get();
+    const payload: SavedState = {
+      version: 1,
+      nodes: nodes.map((n) => ({
+        id: n.id,
+        type: n.type,
+        position: n.position,
+        data: n.data,
+      })),
+      edges: edges.map((e) => ({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        sourceHandle: e.sourceHandle ?? null,
+        targetHandle: e.targetHandle ?? null,
+      })),
+    };
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      set({ lastSavedAt: Date.now() });
+    } catch {
+      // storage may be full or blocked — silently ignore
+    }
+  },
+
+  exportJson: () => {
+    const { nodes, edges } = get();
+    const payload: SavedState = {
+      version: 1,
+      nodes: nodes.map((n) => ({
+        id: n.id,
+        type: n.type,
+        position: n.position,
+        data: n.data,
+      })),
+      edges: edges.map((e) => ({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        sourceHandle: e.sourceHandle ?? null,
+        targetHandle: e.targetHandle ?? null,
+      })),
+    };
+    return JSON.stringify(payload, null, 2);
+  },
+
+  importJson: (json) => {
+    try {
+      const parsed = JSON.parse(json);
+      const result = savedStateSchema.safeParse(parsed);
+      if (!result.success) {
+        return { ok: false, error: "Invalid file format" };
+      }
+      set({
+        nodes: result.data.nodes as FinanceNode[],
+        edges: result.data.edges as Edge[],
+        selectedNodeId: null,
+      });
+      scheduleSave(get);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: "Could not parse JSON" };
+    }
+  },
+}));
