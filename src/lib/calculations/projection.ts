@@ -3,9 +3,6 @@ import type { FinanceNode, FlowEdge } from "@/lib/store/editor";
 import type { AccountData, ExpenseData, FlowEdgeData, IncomeData } from "@/lib/types";
 import { toMonthly } from "./index";
 
-/**
- * Palette of account line colors, cycled by account index.
- */
 const ACCOUNT_PALETTE = [
   "hsl(213 90% 60%)",
   "hsl(142 70% 50%)",
@@ -25,8 +22,10 @@ export interface ProjectionSeries {
   months: Date[];
   perAccount: Record<string, ProjectionAccountSeries>;
   total: number[];
-  /** Monthly-dollar flow routed through each edge (absolute $, monthly-equivalent). */
+  /** Monthly-dollar throughput for each edge (absolute $, monthly-equivalent). */
   edgeFlows: Record<string, number>;
+  /** Monthly-dollar throughput per node (for debugging / display). */
+  nodeThroughput: Record<string, number>;
   meta: {
     horizonMonths: number;
     accountCount: number;
@@ -34,8 +33,7 @@ export interface ProjectionSeries {
 }
 
 /**
- * Convert an edge's flow config into a monthly-equivalent dollar amount,
- * given the source's monthly throughput.
+ * Convert an edge's flow config into a monthly-equivalent dollar amount.
  *
  * - percent: (value/100) × sourceMonthly
  * - dollar: toMonthly(value, edge.frequency ?? "monthly")
@@ -48,24 +46,32 @@ function edgeMonthlyDraw(edge: FlowEdgeData, sourceMonthly: Decimal): Decimal {
 }
 
 /**
- * Project account balances forward month-by-month using a flow-routing model.
+ * Project account balances forward using a pipe/flow model.
  *
- * Pipeline:
- *   1. Compute each income's monthly throughput from (amount, frequency).
- *   2. Topologically walk income → accounts → accounts → expenses.
- *   3. For each node, sum inflows from upstream edges. For each outgoing
- *      edge, compute what it routes (percent of throughput, or a fixed
- *      monthly-equivalent dollar amount).
- *   4. Accounts retain (inflow - sum of outflows). Compound interest is
- *      applied monthly using the effective monthly rate (1+APY)^(1/12)-1.
+ * Model:
+ *   • Every node has a monthly throughput.
+ *     - income: toMonthly(amount, frequency).
+ *     - explicit expense (amount > 0): toMonthly(amount, frequency).
+ *     - router expense (amount == 0): equals the sum of its inflows, so it
+ *       acts purely as a splitter (e.g. "Taxes" that routes withholdings
+ *       into Federal/State).
+ *     - account: not used as a throughput basis directly — accounts
+ *       accumulate (inflow − outflow) per month rather than pass through.
+ *   • Every outgoing edge draws a share of its source's throughput.
+ *     Percent edges scale with throughput; dollar edges are absolute.
+ *   • An edge terminating on an account increases that account's monthlyNet.
+ *   • An edge originating from an account decreases that account's monthlyNet.
+ *   • An edge from income/expense to another expense has no direct effect on
+ *     any account — the money was already debited at the source (for an
+ *     account→expense edge upstream) or is "unbooked" (for an
+ *     income→expense edge representing withholding).
+ *   • Every percent edge is "% of the source's gross throughput" — edges do
+ *     not compete for a shrinking pool. To model pre-tax withholding, a
+ *     user wires income → Taxes at 30% and income → Checking at 70%; the
+ *     percentages are explicit and unambiguous.
  *
- * Expense edges represent a draw *against* the expense's cost
- * (toMonthly(amount, frequency)). A percent-mode edge into an expense takes
- * that share of the expense's cost from the source account. A dollar-mode
- * edge debits the source a fixed monthly-equivalent amount (which may or may
- * not cover the full cost).
- *
- * Order per month: flows first, then interest.
+ * Order per month: flows first (applied as monthlyNet to each account),
+ * then interest at the effective monthly rate (1 + APY/100)^(1/12) - 1.
  */
 export function projectBalances(
   nodes: FinanceNode[],
@@ -85,20 +91,18 @@ export function projectBalances(
   const nodeKind = new Map<string, "income" | "account" | "expense">();
   for (const n of nodes) nodeKind.set(n.id, n.data.kind);
 
-  // Group edges by source node for topological flow.
   const outgoing = new Map<string, FlowEdge[]>();
   const incoming = new Map<string, FlowEdge[]>();
   for (const e of edges) {
-    if (!e.data) continue; // skip un-configured edges
+    if (!e.data) continue;
     if (!outgoing.has(e.source)) outgoing.set(e.source, []);
     outgoing.get(e.source)!.push(e);
     if (!incoming.has(e.target)) incoming.set(e.target, []);
     incoming.get(e.target)!.push(e);
   }
 
-  // Topological order: income → accounts (DAG via acyclicity) → expenses.
-  // We already know the graph is acyclic (enforced at connect time) among
-  // non-expense nodes, so a straightforward Kahn's algorithm works.
+  // Topological order. The graph is acyclic by construction (validated at
+  // connect time). Kahn's algorithm over all configured edges.
   const indeg = new Map<string, number>();
   for (const n of nodes) indeg.set(n.id, 0);
   for (const e of edges) {
@@ -118,31 +122,23 @@ export function projectBalances(
     }
   }
 
-  // Monthly throughput per node:
-  //  - income: its monthly amount
-  //  - account: sum of inflows routed in from upstream edges
-  //  - expense: its monthly cost (used as the basis for percent edges drawing
-  //    into it)
+  // Base throughput per node (before any upstream routing effects).
   const throughput = new Map<string, Decimal>();
   for (const n of nodes) throughput.set(n.id, new Decimal(0));
-
   for (const inc of incomes) {
     throughput.set(inc.id, toMonthly(inc.data.amount, inc.data.frequency));
   }
+  // Router expenses start at 0 and accumulate their inflows during the pass.
+  // Explicit expenses keep their toMonthly value.
   for (const exp of expenses) {
-    throughput.set(exp.id, toMonthly(exp.data.amount, exp.data.frequency));
+    if (exp.data.amount > 0) {
+      throughput.set(exp.id, toMonthly(exp.data.amount, exp.data.frequency));
+    } else {
+      throughput.set(exp.id, new Decimal(0));
+    }
   }
 
-  // Edge flow is how many $/month this edge actually transports.
   const edgeFlow = new Map<string, Decimal>();
-
-  // First pass: determine each edge's draw. For expense edges, the "source
-  // monthly" used for percent is the *expense's* monthly cost (i.e. the
-  // share of the expense that this account pays). For all other edges, the
-  // "source monthly" is the source node's throughput.
-  //
-  // We must compute flows in topological order so that account inflows are
-  // known before account outflows.
   const monthlyNet = new Map<string, Decimal>();
   for (const a of accounts) monthlyNet.set(a.id, new Decimal(0));
 
@@ -154,22 +150,29 @@ export function projectBalances(
     for (const e of outs) {
       if (!e.data) continue;
       const tgtKind = nodeKind.get(e.target);
-      let draw: Decimal;
 
+      // Determine the basis for percent edges.
+      //   • edges into an account: basis = source throughput.
+      //   • edges into a router expense (amount=0): basis = source throughput.
+      //   • edges into an explicit expense: basis = that expense's cost.
+      //   • edges out of an expense (into another expense): basis = source
+      //     expense's throughput.
+      let basisMonthly: Decimal;
       if (tgtKind === "expense") {
-        // Draw is against the expense's cost, not the source's throughput.
-        const expenseMonthly = throughput.get(e.target) ?? new Decimal(0);
-        draw = edgeMonthlyDraw(e.data, expenseMonthly);
+        const tgtNode = nodes.find((n) => n.id === e.target);
+        const isRouter =
+          tgtNode && tgtNode.data.kind === "expense" && tgtNode.data.amount === 0;
+        basisMonthly = isRouter
+          ? throughput.get(nodeId) ?? new Decimal(0)
+          : throughput.get(e.target) ?? new Decimal(0);
       } else {
-        // Draw routes a share of the source's throughput to the target.
-        const sourceMonthly = throughput.get(nodeId) ?? new Decimal(0);
-        draw = edgeMonthlyDraw(e.data, sourceMonthly);
+        basisMonthly = throughput.get(nodeId) ?? new Decimal(0);
       }
 
+      const draw = edgeMonthlyDraw(e.data, basisMonthly);
       edgeFlow.set(e.id, draw);
 
-      // Book-keeping: add inflow to target if target is an account; add
-      // outflow from source if source is an account.
+      // Account book-keeping.
       if (tgtKind === "account") {
         throughput.set(
           e.target,
@@ -186,6 +189,20 @@ export function projectBalances(
           (monthlyNet.get(nodeId) ?? new Decimal(0)).minus(draw)
         );
       }
+
+      // Router expense accumulation — its inflows become its throughput,
+      // which its own outgoing edges will reference when they evaluate
+      // (topological order guarantees this happens before).
+      if (tgtKind === "expense") {
+        const tgtNode = nodes.find((n) => n.id === e.target);
+        if (tgtNode && tgtNode.data.kind === "expense" && tgtNode.data.amount === 0) {
+          throughput.set(
+            e.target,
+            (throughput.get(e.target) ?? new Decimal(0)).plus(draw)
+          );
+        }
+      }
+
     }
   }
 
@@ -205,7 +222,6 @@ export function projectBalances(
     months.push(new Date(base.getFullYear(), base.getMonth() + t, 1));
   }
 
-  // Project balances.
   const perAccount: Record<string, ProjectionAccountSeries> = {};
   accounts.forEach((a, idx) => {
     const balances: number[] = new Array(horizonMonths + 1);
@@ -234,11 +250,15 @@ export function projectBalances(
   const edgeFlows: Record<string, number> = {};
   for (const [id, d] of edgeFlow) edgeFlows[id] = d.toNumber();
 
+  const nodeThroughput: Record<string, number> = {};
+  for (const [id, d] of throughput) nodeThroughput[id] = d.toNumber();
+
   return {
     months,
     perAccount,
     total,
     edgeFlows,
+    nodeThroughput,
     meta: {
       horizonMonths,
       accountCount: accounts.length,

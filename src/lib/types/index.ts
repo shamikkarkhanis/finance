@@ -90,6 +90,11 @@ export const DEFAULT_INCOME_TO_EXPENSE_EDGE: FlowEdgeData = {
   value: 100,
 };
 
+export const DEFAULT_EXPENSE_TO_EXPENSE_EDGE: FlowEdgeData = {
+  mode: "percent",
+  value: 100,
+};
+
 export const FREQUENCIES: Frequency[] = [
   "daily",
   "weekly",

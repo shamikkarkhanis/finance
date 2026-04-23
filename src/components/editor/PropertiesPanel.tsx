@@ -156,6 +156,12 @@ function NodeForm({ initial, onSubmit, onDelete }: NodeFormProps) {
                 {(errors as Record<string, { message?: string }>).amount?.message}
               </p>
             )}
+            {initial.kind === "expense" && (
+              <p className="text-[10px] leading-snug text-muted-foreground">
+                Leave at 0 to make this a router — its cost will equal the sum of
+                incoming flows.
+              </p>
+            )}
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="frequency">Frequency</Label>

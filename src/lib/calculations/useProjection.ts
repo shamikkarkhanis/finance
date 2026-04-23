@@ -31,3 +31,8 @@ export function useProjectedAccountBalance(
   if (!entry) return fallback;
   return entry.balances[projectedMonth] ?? fallback;
 }
+
+export function useNodeThroughput(nodeId: string): number {
+  const series = useProjection();
+  return series.nodeThroughput[nodeId] ?? 0;
+}

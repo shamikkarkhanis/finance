@@ -22,6 +22,7 @@ import type {
 import {
   DEFAULT_ACCOUNT_TO_ACCOUNT_EDGE,
   DEFAULT_ACCOUNT_TO_EXPENSE_EDGE,
+  DEFAULT_EXPENSE_TO_EXPENSE_EDGE,
   DEFAULT_INCOME_TO_ACCOUNT_EDGE,
   DEFAULT_INCOME_TO_EXPENSE_EDGE,
 } from "@/lib/types";
@@ -73,6 +74,8 @@ function defaultEdgeDataFor(
     return { ...DEFAULT_INCOME_TO_EXPENSE_EDGE };
   if (srcKind === "account" && tgtKind === "expense")
     return { ...DEFAULT_ACCOUNT_TO_EXPENSE_EDGE };
+  if (srcKind === "expense" && tgtKind === "expense")
+    return { ...DEFAULT_EXPENSE_TO_EXPENSE_EDGE };
   return { ...DEFAULT_ACCOUNT_TO_ACCOUNT_EDGE };
 }
 
@@ -157,6 +160,7 @@ function validateConnection(
     ["income", "expense"],
     ["account", "expense"],
     ["account", "account"],
+    ["expense", "expense"],
   ];
   const ok = allowed.some(([s, t]) => s === srcKind && t === tgtKind);
   if (!ok) {
