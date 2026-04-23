@@ -39,6 +39,7 @@ export interface AccountData {
   balance: number;
   interestRate: number;
   goal: number;
+  overflowAccountId?: string;
 }
 
 export interface ExpenseData {

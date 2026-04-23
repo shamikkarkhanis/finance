@@ -13,7 +13,7 @@ import "reactflow/dist/style.css";
 import { useEditorStore } from "@/lib/store/editor";
 import { nodeTypes } from "@/components/nodes";
 import { useProjection } from "@/lib/calculations/useProjection";
-import { formatCurrency, toMonthly } from "@/lib/calculations";
+import { formatCurrency } from "@/lib/calculations";
 import { isActiveAt, type FlowEdgeData } from "@/lib/types";
 
 function freqSuffix(freq: string | undefined): string {
@@ -83,18 +83,14 @@ export function Canvas() {
           e.data?.activeTo,
           projectedMonth
         );
-        const target = nodes.find((n) => n.id === e.target);
-        const explicitExpenseMonthly =
-          target?.data.kind === "expense" && target.data.amount > 0
-            ? toMonthly(target.data.amount, target.data.frequency).toNumber()
-            : null;
         const sourceMonthly = series.nodeThroughput[e.source] ?? 0;
+        const edgeMonthly = series.edgeFlows[e.id] ?? 0;
         const derivedLabel =
-          explicitExpenseMonthly === null
-            ? formatEdgeLabel(e.data)
-            : sourceMonthly > 0
-              ? `${((explicitExpenseMonthly / sourceMonthly) * 100).toFixed(1)}%`
-              : `${formatCurrency(explicitExpenseMonthly)}/mo`;
+          sourceMonthly > 0
+            ? `${((edgeMonthly / sourceMonthly) * 100).toFixed(1)}%`
+            : edgeMonthly > 0
+              ? `${formatCurrency(edgeMonthly)}/mo`
+              : formatEdgeLabel(e.data);
         return {
           ...e,
           label: derivedLabel,
@@ -120,7 +116,7 @@ export function Canvas() {
           animated: true,
         };
       }),
-    [edges, nodes, projectedMonth, selectedEdgeId, series.nodeThroughput]
+    [edges, projectedMonth, selectedEdgeId, series.edgeFlows, series.nodeThroughput]
   );
 
   return (

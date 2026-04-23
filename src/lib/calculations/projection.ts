@@ -97,6 +97,7 @@ export function projectBalances(
 
   const nodeKind = new Map<string, "income" | "account" | "expense">();
   for (const n of nodes) nodeKind.set(n.id, n.data.kind);
+  const accountById = new Map(accounts.map((account) => [account.id, account]));
 
   const outgoing = new Map<string, FlowEdge[]>();
   const incoming = new Map<string, FlowEdge[]>();
@@ -232,6 +233,21 @@ export function projectBalances(
   const onePlusRate = new Map<string, Decimal>();
   for (const [id, r] of monthlyRate) onePlusRate.set(id, r.plus(1));
 
+  const overflowTargets = new Map<string, string>();
+  for (const account of accounts) {
+    const targetId = account.data.overflowAccountId;
+    if (!targetId || targetId === account.id) continue;
+    const isConnected = edges.some(
+      (edge) =>
+        edge.source === account.id &&
+        edge.target === targetId &&
+        nodeKind.get(edge.source) === "account" &&
+        nodeKind.get(edge.target) === "account"
+    );
+    if (!isConnected || !accountById.has(targetId)) continue;
+    overflowTargets.set(account.id, targetId);
+  }
+
   // Month axis.
   const now = new Date();
   const base = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -259,10 +275,33 @@ export function projectBalances(
   let cursorEdgeFlow: Map<string, Decimal> = new Map();
   for (let t = 1; t <= horizonMonths; t++) {
     const { monthlyNet, throughput, edgeFlow } = computeNets(t);
+    const balancesBeforeInterest = new Map<string, Decimal>();
     for (const a of accounts) {
       const net = monthlyNet.get(a.id) ?? new Decimal(0);
+      balancesBeforeInterest.set(
+        a.id,
+        (running.get(a.id) ?? new Decimal(0)).plus(net)
+      );
+    }
+
+    for (const a of accounts) {
+      const goal = new Decimal(a.data.goal);
+      if (goal.lte(0)) continue;
+      const targetId = overflowTargets.get(a.id);
+      if (!targetId) continue;
+      const current = balancesBeforeInterest.get(a.id) ?? new Decimal(0);
+      const excess = current.minus(goal);
+      if (excess.lte(0)) continue;
+      balancesBeforeInterest.set(a.id, current.minus(excess));
+      balancesBeforeInterest.set(
+        targetId,
+        (balancesBeforeInterest.get(targetId) ?? new Decimal(0)).plus(excess)
+      );
+    }
+
+    for (const a of accounts) {
       const rate = onePlusRate.get(a.id) ?? new Decimal(1);
-      const next = (running.get(a.id) ?? new Decimal(0)).plus(net).mul(rate);
+      const next = (balancesBeforeInterest.get(a.id) ?? new Decimal(0)).mul(rate);
       running.set(a.id, next);
       perAccount[a.id].balances[t] = next.toNumber();
     }

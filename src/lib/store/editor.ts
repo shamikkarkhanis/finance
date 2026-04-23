@@ -194,6 +194,7 @@ function defaultDataFor(kind: FinanceNodeKind): FinanceNodeData {
       balance: 0,
       interestRate: 0,
       goal: 0,
+      overflowAccountId: undefined,
     };
     return d;
   }

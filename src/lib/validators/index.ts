@@ -30,6 +30,7 @@ export const accountSchema = z.object({
   balance: z.coerce.number(),
   interestRate: z.coerce.number().min(0).max(100),
   goal: z.coerce.number().min(0).default(0),
+  overflowAccountId: z.string().optional(),
 });
 
 export const expenseSchema = z.object({

@@ -26,6 +26,7 @@ function AccountNodeComponent({ id, data, selected }: NodeProps<AccountData>) {
     delta > 0.005 ? "text-income" : delta < -0.005 ? "text-expense" : "";
   const hasGoal = data.goal > 0;
   const hitGoal = hasGoal && displayBalance >= data.goal;
+  const hasOverflow = !!data.overflowAccountId;
 
   return (
     <BaseNode
@@ -52,6 +53,12 @@ function AccountNodeComponent({ id, data, selected }: NodeProps<AccountData>) {
           <span className={cn("tabular-nums", hitGoal && "text-income")}>
             {formatCurrency(data.goal)}
           </span>
+        </div>
+      )}
+      {hasOverflow && (
+        <div className="mt-1 flex items-center justify-between text-[10px] text-muted-foreground">
+          <span>Overflow</span>
+          <span className="tabular-nums">Auto</span>
         </div>
       )}
       {isProjected && (

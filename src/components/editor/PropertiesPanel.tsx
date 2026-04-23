@@ -9,13 +9,14 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { Label } from "@/components/ui/Label";
-import { formatCurrency, toMonthly } from "@/lib/calculations";
+import { formatCurrency } from "@/lib/calculations";
 import { useProjection } from "@/lib/calculations/useProjection";
 import {
   ACCOUNT_TYPES,
   EXPENSE_TYPES,
   FREQUENCIES,
   INCOME_TYPES,
+  type AccountData,
   type FinanceNodeData,
   type FlowEdgeData,
 } from "@/lib/types";
@@ -46,6 +47,7 @@ export function PropertiesPanel() {
         {node ? (
           <NodeForm
             key={node.id}
+            nodeId={node.id}
             initial={node.data}
             onSubmit={(data) => updateNodeData(node.id, data)}
             onDelete={() => deleteNode(node.id)}
@@ -68,12 +70,15 @@ export function PropertiesPanel() {
 }
 
 interface NodeFormProps {
+  nodeId: string;
   initial: FinanceNodeData;
   onSubmit: (data: FinanceNodeData) => void;
   onDelete: () => void;
 }
 
-function NodeForm({ initial, onSubmit, onDelete }: NodeFormProps) {
+function NodeForm({ nodeId, initial, onSubmit, onDelete }: NodeFormProps) {
+  const nodes = useEditorStore((s) => s.nodes);
+  const edges = useEditorStore((s) => s.edges);
   const {
     register,
     handleSubmit,
@@ -88,11 +93,36 @@ function NodeForm({ initial, onSubmit, onDelete }: NodeFormProps) {
     reset(initial);
   }, [initial, reset]);
 
+  const overflowOptions =
+    initial.kind === "account"
+      ? nodes
+          .filter((node): node is typeof node & { data: AccountData } => {
+            return (
+              node.id !== nodeId &&
+              node.data.kind === "account" &&
+              edges.some(
+                (edge) =>
+                  edge.source === nodeId &&
+                  edge.target === node.id &&
+                  node.type === "account"
+              )
+            );
+          })
+          .map((node) => ({
+            id: node.id,
+            label: node.data.label,
+          }))
+      : [];
+
   return (
     <form
       onSubmit={handleSubmit((data) => {
-        onSubmit(data);
-        reset(data);
+        const clean =
+          data.kind === "account" && !data.overflowAccountId
+            ? { ...data, overflowAccountId: undefined }
+            : data;
+        onSubmit(clean);
+        reset(clean);
       })}
       className="space-y-4"
     >
@@ -158,7 +188,22 @@ function NodeForm({ initial, onSubmit, onDelete }: NodeFormProps) {
             )}
             <p className="text-[10px] leading-snug text-muted-foreground">
               When the projected balance reaches this number, the account node is
-              outlined in green.
+              outlined in green. If an overflow destination is set, any projected
+              balance above the goal is swept there automatically.
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="overflowAccountId">Overflow destination</Label>
+            <Select id="overflowAccountId" {...register("overflowAccountId")}>
+              <option value="">None</option>
+              {overflowOptions.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.label}
+                </option>
+              ))}
+            </Select>
+            <p className="text-[10px] leading-snug text-muted-foreground">
+              Select an account connected by an outgoing account-to-account edge.
             </p>
           </div>
         </>
@@ -248,17 +293,12 @@ function EdgeForm({ edge, onSubmit, onDelete }: EdgeFormProps) {
   }, [edge.id]);
 
   const mode = watch("mode");
-  const explicitExpenseTarget =
-    tgtNode?.data.kind === "expense" && tgtNode.data.amount > 0 ? tgtNode.data : null;
   const sourceMonthly = series.nodeThroughput[edge.source] ?? 0;
-  const explicitExpenseMonthly = explicitExpenseTarget
-    ? toMonthly(explicitExpenseTarget.amount, explicitExpenseTarget.frequency).toNumber()
-    : null;
+  const edgeMonthly = series.edgeFlows[edge.id] ?? 0;
   const derivedPercent =
-    explicitExpenseMonthly !== null && sourceMonthly > 0
-      ? (explicitExpenseMonthly / sourceMonthly) * 100
-      : null;
-  const lockToExpenseAmount = explicitExpenseTarget !== null;
+    sourceMonthly > 0 ? (edgeMonthly / sourceMonthly) * 100 : null;
+  const lockToExpenseAmount =
+    tgtNode?.data.kind === "expense" && tgtNode.data.amount > 0;
   const showFrequency = !lockToExpenseAmount && mode === "dollar";
 
   const srcKind = srcNode?.type;
@@ -311,9 +351,7 @@ function EdgeForm({ edge, onSubmit, onDelete }: EdgeFormProps) {
             Resolved Flow
           </p>
           <p className="text-sm text-foreground">
-            {explicitExpenseMonthly === null
-              ? "This edge follows the expense amount."
-              : `${formatCurrency(explicitExpenseMonthly)}/mo from the expense node`}
+            {formatCurrency(edgeMonthly)}/mo in the selected month
           </p>
           <p className="text-[10px] leading-snug text-muted-foreground">
             {derivedPercent === null
